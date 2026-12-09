@@ -27,6 +27,16 @@ export const conectividadService = {
     return data;
   },
 
+  async completeEmbeddedSignup(payload) {
+    const { data } = await api.post('/settings/whatsapp/embedded-signup', payload);
+    return data;
+  },
+
+  async disconnectWhatsapp() {
+    const { data } = await api.post('/settings/whatsapp/disconnect');
+    return data;
+  },
+
   async getEmailSettings() {
     const { data } = await api.get('/settings/email');
     return data;

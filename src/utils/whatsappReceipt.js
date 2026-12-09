@@ -41,7 +41,7 @@ export async function getWhatsappCredentialsStatus() {
     const settings = await conectividadService.getWhatsappSettings();
     const missing = [];
     if (!settings?.waba_id) missing.push("waba_id");
-    if (!settings?.token) missing.push("token");
+    if (!settings?.has_token && !settings?.token) missing.push("token");
     if (!settings?.phone_number_id) missing.push("phone_number_id");
 
     return { configured: missing.length === 0, missing, settings: settings || null };

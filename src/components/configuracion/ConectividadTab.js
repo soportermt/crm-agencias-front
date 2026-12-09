@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { conectividadService } from "../../services/conectividad.service";
 import { templatesService } from "../../services/templates.service";
+import { useMetaEmbeddedSignup } from "../../hooks/useMetaEmbeddedSignup";
 
 export default function ConectividadTab() {
   const [whatsappSettings, setWhatsappSettings] = useState({
@@ -10,6 +11,13 @@ export default function ConectividadTab() {
     token: "",
     phoneNumberId: ""
   });
+  const [whatsappMeta, setWhatsappMeta] = useState(null);
+  const [flowType, setFlowType] = useState("standard");
+  const [registrationPin, setRegistrationPin] = useState("");
+  const [showManualConfig, setShowManualConfig] = useState(false);
+  const [connectingEmbedded, setConnectingEmbedded] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const [showDisconnectModal, setShowDisconnectModal] = useState(false);
 
   const [emailSettings, setEmailSettings] = useState({
     imapServer: "",
@@ -37,11 +45,37 @@ export default function ConectividadTab() {
   const [reservaBody, setReservaBody] = useState("Hola {{1}}, adjunto encontrarás los detalles de tu reservación.");
   const [reciboBody, setReciboBody] = useState("Hola {{1}}, adjunto encontrarás el recibo de pago de tu reservación.");
 
-  useEffect(() => {
-    fetchSettings();
+  const showTimedMessage = useCallback((nextMessage, durationMs = 7000) => {
+    setMessage(nextMessage);
+    setTimeout(() => setMessage(null), durationMs);
   }, []);
 
-  const fetchSettings = async () => {
+  const syncAndVerifyDefaultTemplates = useCallback(async () => {
+    try {
+      await templatesService.syncMeta();
+    } catch (syncErr) {
+      console.warn("No se pudo sincronizar automáticamente con Meta tras guardar credenciales:", syncErr);
+    }
+
+    try {
+      const templates = await templatesService.getTemplates();
+      const templatesList = templates?.data || templates;
+      const hasApertura =
+        Array.isArray(templatesList) && templatesList.some((t) => t.name === "crm_apertura_default");
+      const hasReserva =
+        Array.isArray(templatesList) && templatesList.some((t) => t.name === "crm_reserva_default");
+      const hasRecibo =
+        Array.isArray(templatesList) && templatesList.some((t) => t.name === "crm_recibo_default");
+
+      if (!hasApertura || !hasReserva || !hasRecibo) {
+        setShowTemplateModal(true);
+      }
+    } catch (e) {
+      console.error("Error validando plantillas:", e);
+    }
+  }, []);
+
+  const fetchSettings = useCallback(async () => {
     try {
       setLoading(true);
       const [whatsapp, email] = await Promise.all([
@@ -49,11 +83,18 @@ export default function ConectividadTab() {
         conectividadService.getEmailSettings()
       ]);
 
+      setWhatsappMeta(whatsapp || null);
       if (whatsapp) {
         setWhatsappSettings({
           wabaId: whatsapp.waba_id || "",
-          token: whatsapp.token || "",
+          token: "",
           phoneNumberId: whatsapp.phone_number_id || ""
+        });
+      } else {
+        setWhatsappSettings({
+          wabaId: "",
+          token: "",
+          phoneNumberId: ""
         });
       }
 
@@ -71,6 +112,104 @@ export default function ConectividadTab() {
       console.error("Error fetching settings", error);
     } finally {
       setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchSettings();
+  }, [fetchSettings]);
+
+  const handleEmbeddedComplete = useCallback(
+    async (payload) => {
+      try {
+        setConnectingEmbedded(true);
+        setMessage(null);
+        const res = await conectividadService.completeEmbeddedSignup(payload);
+        setConnectionResult(res);
+        await fetchSettings();
+        showTimedMessage({
+          type: res?.onboardingStatus === "active" ? "success" : "warning",
+          text: res?.message || "WhatsApp vinculado correctamente."
+        });
+        await syncAndVerifyDefaultTemplates();
+      } catch (err) {
+        const errText =
+          err?.response?.data?.message ||
+          "No se pudo finalizar el registro de WhatsApp con Meta.";
+        setConnectionResult({ ok: false, message: errText });
+        showTimedMessage({ type: "danger", text: errText });
+      } finally {
+        setConnectingEmbedded(false);
+      }
+    },
+    [fetchSettings, showTimedMessage, syncAndVerifyDefaultTemplates]
+  );
+
+  const handleEmbeddedCancel = useCallback(
+    (step) => {
+      showTimedMessage({
+        type: "info",
+        text: step
+          ? `Registro cancelado en el paso: ${step}.`
+          : "Registro con Meta cancelado por el usuario."
+      }, 5000);
+    },
+    [showTimedMessage]
+  );
+
+  const handleEmbeddedError = useCallback(
+    (errText) => {
+      showTimedMessage({ type: "danger", text: errText });
+    },
+    [showTimedMessage]
+  );
+
+  const {
+    isConfigured: isMetaConfigured,
+    sdkReady,
+    launching: launchingMeta,
+    launchSignup
+  } = useMetaEmbeddedSignup({
+    onComplete: handleEmbeddedComplete,
+    onCancel: handleEmbeddedCancel,
+    onError: handleEmbeddedError
+  });
+
+  const handleConnectEmbedded = () => {
+    setMessage(null);
+    const trimmedPin = registrationPin.trim();
+    if (flowType === "standard" && trimmedPin && !/^\d{6}$/.test(trimmedPin)) {
+      showTimedMessage({
+        type: "warning",
+        text: "El PIN de registro debe contener exactamente 6 dígitos numéricos."
+      }, 5000);
+      return;
+    }
+    launchSignup({
+      flowType,
+      pin: flowType === "standard" ? trimmedPin : ""
+    });
+  };
+
+  const handleDisconnectWhatsapp = async () => {
+    try {
+      setDisconnecting(true);
+      await conectividadService.disconnectWhatsapp();
+      setWhatsappMeta(null);
+      setWhatsappSettings({ wabaId: "", token: "", phoneNumberId: "" });
+      setConnectionResult(null);
+      setShowDisconnectModal(false);
+      showTimedMessage({
+        type: "success",
+        text: "Cuenta de WhatsApp desvinculada de la agencia."
+      }, 5000);
+    } catch (err) {
+      showTimedMessage({
+        type: "danger",
+        text: err?.response?.data?.message || "No se pudo desvincular WhatsApp."
+      });
+    } finally {
+      setDisconnecting(false);
     }
   };
 
@@ -122,36 +261,24 @@ export default function ConectividadTab() {
         return;
       }
 
-      await conectividadService.saveWhatsappSettings(whatsappSettings);
+      await conectividadService.saveWhatsappSettings({
+        ...whatsappSettings,
+        displayPhoneNumber: validation.displayPhoneNumber,
+        verifiedName: validation.verifiedName
+      });
+      await fetchSettings();
       setMessage({
         type: "success",
         text: "Configuración de WhatsApp guardada correctamente. Conexión verificada con Meta.",
       });
 
-      // Sincronizar plantillas con Meta (limpia BD y trae las de la nueva cuenta)
-      try {
-        await templatesService.syncMeta();
-      } catch (syncErr) {
-        console.warn("No se pudo sincronizar automáticamente con Meta tras guardar credenciales:", syncErr);
-      }
-
-      // Verificar plantillas
-      try {
-        const templates = await templatesService.getTemplates();
-        const templatesList = templates.data || templates; // depending on interceptor
-        const hasApertura = Array.isArray(templatesList) && templatesList.some(t => t.name === 'crm_apertura_default');
-        const hasReserva = Array.isArray(templatesList) && templatesList.some(t => t.name === 'crm_reserva_default');
-        const hasRecibo = Array.isArray(templatesList) && templatesList.some(t => t.name === 'crm_recibo_default');
-
-        if (!hasApertura || !hasReserva || !hasRecibo) {
-          setShowTemplateModal(true);
-        }
-      } catch (e) {
-        console.error("Error validando plantillas:", e);
-      }
+      await syncAndVerifyDefaultTemplates();
     } catch (error) {
       console.error("Error saving WhatsApp settings", error);
-      setMessage({ type: "danger", text: "Error al guardar la configuración de WhatsApp." });
+      setMessage({
+        type: "danger",
+        text: error?.response?.data?.message || "Error al guardar la configuración de WhatsApp."
+      });
     } finally {
       setSavingWhatsapp(false);
       setTimeout(() => setMessage(null), 7000);
@@ -206,6 +333,16 @@ export default function ConectividadTab() {
     return <div className="p-4 text-center">Cargando configuraciones...</div>;
   }
 
+  const isWhatsappConnected = Boolean(
+    whatsappMeta?.waba_id && whatsappMeta?.phone_number_id && whatsappMeta?.has_token
+  );
+  const connectionSourceLabel =
+    whatsappMeta?.connection_source === "coexistence"
+      ? "Coexistencia (WhatsApp Business App)"
+      : whatsappMeta?.connection_source === "embedded_signup"
+        ? "Meta Embedded Signup"
+        : "Configuración manual";
+
   return (
     <div className="d-flex flex-column h-100 font-inter">
       <div className="mb-4">
@@ -224,49 +361,266 @@ export default function ConectividadTab() {
         
         {/* WhatsApp API Section */}
         <div className="d-flex flex-column gap-3">
-          <h6 className="fw-medium text-dark mb-2" style={{ fontSize: "16px" }}>Configuración de WhatsApp</h6>
-          
-          <div className="row g-4">
-            <div className="col-12 col-md-6">
-              <label className="form-label text-dark font-poppins" style={{ fontSize: "14px" }}>WABA ID</label>
-              <input 
-                type="text" 
-                name="wabaId"
-                value={whatsappSettings.wabaId}
-                onChange={handleWhatsappChange}
-                className="form-control font-poppins" 
-                style={{ borderRadius: "8px", padding: "11px 14px", color: "#404040", fontSize: "14px", borderColor: "#e1e1e1" }} 
-                placeholder="WhatsApp Business Account ID" 
-              />
+          <div className="d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <div>
+              <h6 className="fw-medium text-dark mb-1" style={{ fontSize: "16px" }}>
+                Configuración de WhatsApp Business
+              </h6>
+              <p className="text-muted mb-0" style={{ fontSize: "13px" }}>
+                Conecta la cuenta oficial de WhatsApp de tu agencia mediante Meta o administra credenciales manualmente.
+              </p>
             </div>
-            <div className="col-12 col-md-6">
-              <label className="form-label text-dark font-poppins" style={{ fontSize: "14px" }}>Token</label>
-              <input 
-                type="password" 
-                name="token"
-                value={whatsappSettings.token}
-                onChange={handleWhatsappChange}
-                className="form-control font-poppins" 
-                style={{ borderRadius: "8px", padding: "11px 14px", color: "#404040", fontSize: "14px", borderColor: "#e1e1e1" }} 
-                placeholder="Permanent Access Token" 
-              />
+            <span
+              className={`badge px-3 py-2 ${isWhatsappConnected ? "bg-success-subtle text-success border border-success-subtle" : "bg-secondary-subtle text-secondary border border-secondary-subtle"}`}
+              style={{ borderRadius: "20px", fontSize: "12px", fontWeight: "500" }}
+            >
+              {isWhatsappConnected ? "WhatsApp conectado" : "Sin conectar"}
+            </span>
+          </div>
+
+          {isWhatsappConnected && (
+            <div
+              className="border rounded p-3 d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-3"
+              style={{ backgroundColor: "#f8fafc", borderRadius: "10px", borderColor: "#e2e8f0" }}
+            >
+              <div className="d-flex flex-column gap-1" style={{ fontSize: "13px" }}>
+                <div className="d-flex align-items-center gap-2 flex-wrap">
+                  <strong className="text-dark" style={{ fontSize: "14px" }}>
+                    {whatsappMeta.display_phone_number || whatsappMeta.phone_number_id}
+                  </strong>
+                  {whatsappMeta.verified_name && (
+                    <span className="text-muted">({whatsappMeta.verified_name})</span>
+                  )}
+                  <span className="badge bg-light text-dark border" style={{ fontSize: "11px" }}>
+                    {connectionSourceLabel}
+                  </span>
+                </div>
+                <div className="text-muted d-flex flex-wrap gap-3" style={{ fontSize: "12px" }}>
+                  <span>WABA ID: <code>{whatsappMeta.waba_id}</code></span>
+                  <span>Phone ID: <code>{whatsappMeta.phone_number_id}</code></span>
+                  <span>
+                    Webhook:{" "}
+                    <strong>{whatsappMeta.webhook_subscribed ? "Suscrito" : "Por verificar"}</strong>
+                  </span>
+                </div>
+              </div>
+
+              <div className="d-flex gap-2">
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary btn-sm px-3"
+                  style={{ borderRadius: "8px", fontSize: "13px" }}
+                  onClick={() => validarConexion()}
+                  disabled={validating || connectingEmbedded || disconnecting}
+                >
+                  {validating ? "Validando..." : "Probar conexión"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline-danger btn-sm px-3"
+                  style={{ borderRadius: "8px", fontSize: "13px" }}
+                  onClick={() => setShowDisconnectModal(true)}
+                  disabled={disconnecting || connectingEmbedded}
+                >
+                  Desconectar
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Embedded Signup Box */}
+          <div
+            className="border rounded p-3 p-md-4 d-flex flex-column gap-3"
+            style={{ backgroundColor: "#ffffff", borderRadius: "10px", borderColor: "#e1e1e1" }}
+          >
+            <div className="d-flex flex-column gap-1">
+              <strong className="text-dark font-poppins" style={{ fontSize: "14px" }}>
+                Conexión rápida con Meta (Embedded Signup)
+              </strong>
+              <span className="text-muted" style={{ fontSize: "12px" }}>
+                Inicia sesión con tu cuenta de Facebook administradora del portafolio comercial de la agencia para vincular tu WABA y número automáticamente.
+              </span>
+            </div>
+
+            {!isMetaConfigured && (
+              <div className="alert alert-secondary py-2 px-3 mb-0" style={{ fontSize: "12px", borderRadius: "8px" }}>
+                Para habilitar el botón de Meta en este entorno configura{" "}
+                <code>NEXT_PUBLIC_META_APP_ID</code> y <code>NEXT_PUBLIC_META_CONFIG_ID</code>.
+              </div>
+            )}
+
+            <div className="row g-3">
+              <div className="col-12 col-md-6">
+                <label
+                  className={`border rounded p-3 w-100 d-flex align-items-start gap-2 ${flowType === "standard" ? "border-primary bg-light" : ""}`}
+                  style={{ cursor: "pointer", borderRadius: "8px" }}
+                >
+                  <input
+                    type="radio"
+                    name="embeddedFlowType"
+                    className="form-check-input mt-1"
+                    checked={flowType === "standard"}
+                    onChange={() => setFlowType("standard")}
+                    disabled={launchingMeta || connectingEmbedded}
+                  />
+                  <div>
+                    <div className="fw-medium text-dark" style={{ fontSize: "13px" }}>
+                      Número exclusivo para el CRM (Cloud API)
+                    </div>
+                    <div className="text-muted" style={{ fontSize: "11px" }}>
+                      Recomendado para números nuevos o dedicados exclusivamente a la API.
+                    </div>
+                  </div>
+                </label>
+              </div>
+
+              <div className="col-12 col-md-6">
+                <label
+                  className={`border rounded p-3 w-100 d-flex align-items-start gap-2 ${flowType === "coexistence" ? "border-primary bg-light" : ""}`}
+                  style={{ cursor: "pointer", borderRadius: "8px" }}
+                >
+                  <input
+                    type="radio"
+                    name="embeddedFlowType"
+                    className="form-check-input mt-1"
+                    checked={flowType === "coexistence"}
+                    onChange={() => setFlowType("coexistence")}
+                    disabled={launchingMeta || connectingEmbedded}
+                  />
+                  <div>
+                    <div className="fw-medium text-dark" style={{ fontSize: "13px" }}>
+                      Número en app WhatsApp Business (Coexistencia)
+                    </div>
+                    <div className="text-muted" style={{ fontSize: "11px" }}>
+                      Conecta un número que ya usas en la app móvil de WhatsApp Business.
+                    </div>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            {flowType === "standard" && (
+              <div className="row g-3 align-items-end">
+                <div className="col-12 col-md-5">
+                  <label className="form-label text-dark font-poppins mb-1" style={{ fontSize: "13px" }}>
+                    PIN de verificación en 2 pasos (6 dígitos, opcional)
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={registrationPin}
+                    onChange={(e) => setRegistrationPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    className="form-control font-poppins"
+                    style={{ borderRadius: "8px", padding: "9px 12px", fontSize: "13px", borderColor: "#e1e1e1" }}
+                    placeholder="Ej. 123456"
+                  />
+                </div>
+                <div className="col-12 col-md-7">
+                  <span className="text-muted d-block" style={{ fontSize: "11px" }}>
+                    Si el número es nuevo, este PIN se usa para registrarlo en Cloud API; si ya tenía PIN de dos pasos en Meta, ingresa el mismo.
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 pt-1">
+              <button
+                type="button"
+                className="btn btn-link p-0 text-decoration-none text-secondary"
+                style={{ fontSize: "13px" }}
+                onClick={() => setShowManualConfig((prev) => !prev)}
+              >
+                {showManualConfig
+                  ? "Ocultar configuración manual / avanzada"
+                  : "Configuración manual / avanzada (WABA ID y Token)"}
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-primary-custom shadow-premium px-4 d-flex align-items-center gap-2"
+                style={{ borderRadius: "8px", fontSize: "14px", fontWeight: "500", padding: "10px 18px" }}
+                onClick={handleConnectEmbedded}
+                disabled={!isMetaConfigured || !sdkReady || launchingMeta || connectingEmbedded}
+              >
+                <i className="bi bi-whatsapp"></i>
+                {connectingEmbedded
+                  ? "Vinculando cuenta..."
+                  : launchingMeta
+                    ? "Esperando ventana de Meta..."
+                    : isWhatsappConnected
+                      ? "Reconectar con Meta"
+                      : "Conectar con WhatsApp (Meta)"}
+              </button>
             </div>
           </div>
-          
-          <div className="row g-4">
-            <div className="col-12 col-md-6">
-              <label className="form-label text-dark font-poppins" style={{ fontSize: "14px" }}>Phone Number ID</label>
-              <input 
-                type="text" 
-                name="phoneNumberId"
-                value={whatsappSettings.phoneNumberId}
-                onChange={handleWhatsappChange}
-                className="form-control font-poppins" 
-                style={{ borderRadius: "8px", padding: "11px 14px", color: "#404040", fontSize: "14px", borderColor: "#e1e1e1" }} 
-                placeholder="ID del número de teléfono" 
-              />
+
+          {showManualConfig && (
+            <div className="border rounded p-3 p-md-4 d-flex flex-column gap-3" style={{ backgroundColor: "#fcfcfd", borderRadius: "10px", borderColor: "#e1e1e1" }}>
+              <div className="row g-4">
+                <div className="col-12 col-md-6">
+                  <label className="form-label text-dark font-poppins" style={{ fontSize: "14px" }}>WABA ID</label>
+                  <input 
+                    type="text" 
+                    name="wabaId"
+                    value={whatsappSettings.wabaId}
+                    onChange={handleWhatsappChange}
+                    className="form-control font-poppins" 
+                    style={{ borderRadius: "8px", padding: "11px 14px", color: "#404040", fontSize: "14px", borderColor: "#e1e1e1" }} 
+                    placeholder="WhatsApp Business Account ID" 
+                  />
+                </div>
+                <div className="col-12 col-md-6">
+                  <label className="form-label text-dark font-poppins" style={{ fontSize: "14px" }}>Token</label>
+                  <input 
+                    type="password" 
+                    name="token"
+                    value={whatsappSettings.token}
+                    onChange={handleWhatsappChange}
+                    className="form-control font-poppins" 
+                    style={{ borderRadius: "8px", padding: "11px 14px", color: "#404040", fontSize: "14px", borderColor: "#e1e1e1" }} 
+                    placeholder={whatsappMeta?.has_token ? "•••••••••••• (token guardado; escribe solo para cambiarlo)" : "Permanent Access Token"} 
+                  />
+                </div>
+              </div>
+              
+              <div className="row g-4">
+                <div className="col-12 col-md-6">
+                  <label className="form-label text-dark font-poppins" style={{ fontSize: "14px" }}>Phone Number ID</label>
+                  <input 
+                    type="text" 
+                    name="phoneNumberId"
+                    value={whatsappSettings.phoneNumberId}
+                    onChange={handleWhatsappChange}
+                    className="form-control font-poppins" 
+                    style={{ borderRadius: "8px", padding: "11px 14px", color: "#404040", fontSize: "14px", borderColor: "#e1e1e1" }} 
+                    placeholder="ID del número de teléfono" 
+                  />
+                </div>
+              </div>
+
+              <div className="mt-2 d-flex justify-content-end gap-2">
+                <button 
+                  type="button"
+                  className="btn btn-outline-secondary shadow-premium px-4" 
+                  style={{ borderRadius: "8px", fontSize: "14px", fontWeight: "500", padding: "10px 16px" }}
+                  onClick={() => validarConexion()}
+                  disabled={validating || savingWhatsapp}
+                >
+                  {validating ? 'Validando...' : 'Probar conexión'}
+                </button>
+                <button 
+                  type="button"
+                  className="btn btn-primary-custom shadow-premium px-4" 
+                  style={{ borderRadius: "8px", fontSize: "14px", fontWeight: "500", padding: "10px 16px" }}
+                  onClick={handleSaveWhatsapp}
+                  disabled={savingWhatsapp || validating}
+                >
+                  {savingWhatsapp ? 'Guardando...' : 'Guardar WhatsApp'}
+                </button>
+              </div>
             </div>
-          </div>
+          )}
           
           {connectionResult && (
             <div
@@ -288,25 +642,6 @@ export default function ConectividadTab() {
               )}
             </div>
           )}
-
-          <div className="mt-3 d-flex justify-content-end gap-2">
-            <button 
-              className="btn btn-outline-secondary shadow-premium px-4" 
-              style={{ borderRadius: "8px", fontSize: "14px", fontWeight: "500", padding: "10px 16px" }}
-              onClick={() => validarConexion()}
-              disabled={validating || savingWhatsapp}
-            >
-              {validating ? 'Validando...' : 'Probar conexión'}
-            </button>
-            <button 
-              className="btn btn-primary-custom shadow-premium px-4" 
-              style={{ borderRadius: "8px", fontSize: "14px", fontWeight: "500", padding: "10px 16px" }}
-              onClick={handleSaveWhatsapp}
-              disabled={savingWhatsapp || validating}
-            >
-              {savingWhatsapp ? 'Guardando...' : 'Guardar WhatsApp'}
-            </button>
-          </div>
         </div>
 
         <hr className="my-1 border-secondary opacity-25" />
@@ -624,6 +959,58 @@ export default function ConectividadTab() {
             </div>
           </div>
         </>
+      )}
+      {showDisconnectModal && (
+        <div
+          className="modal fade show d-block"
+          tabIndex="-1"
+          style={{ zIndex: 1055, backgroundColor: "rgba(0,0,0,0.5)" }}
+        >
+          <div className="modal-dialog modal-dialog-centered">
+            <div className="modal-content shadow-lg" style={{ borderRadius: "14px", border: "none" }}>
+              <div className="modal-header border-0 pt-4 px-4 pb-1">
+                <h5 className="modal-title font-poppins fw-semibold" style={{ fontSize: "17px" }}>
+                  Desconectar cuenta de WhatsApp
+                </h5>
+                <button
+                  type="button"
+                  className="btn-close"
+                  onClick={() => setShowDisconnectModal(false)}
+                  disabled={disconnecting}
+                  aria-label="Close"
+                ></button>
+              </div>
+              <div className="modal-body px-4 py-3" style={{ fontSize: "14px" }}>
+                <p className="mb-2">
+                  Se eliminarán las credenciales y plantillas sincronizadas de WhatsApp para esta agencia.
+                </p>
+                <p className="text-muted mb-0" style={{ fontSize: "12px" }}>
+                  Podrás volver a vincular este u otro número en cualquier momento desde esta sección.
+                </p>
+              </div>
+              <div className="modal-footer border-0 pb-4 px-4 pt-1 gap-2">
+                <button
+                  type="button"
+                  className="btn btn-light"
+                  onClick={() => setShowDisconnectModal(false)}
+                  disabled={disconnecting}
+                  style={{ borderRadius: "8px", fontSize: "13px", padding: "9px 18px" }}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={handleDisconnectWhatsapp}
+                  disabled={disconnecting}
+                  style={{ borderRadius: "8px", fontSize: "13px", padding: "9px 18px" }}
+                >
+                  {disconnecting ? "Desconectando..." : "Sí, desconectar"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
