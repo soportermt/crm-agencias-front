@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { pdf } from "@react-pdf/renderer";
 import BookingPdf from "./BookingPdf";
+import BookingPdfAtm from "./BookingPdfATM";
 import { conectividadService } from "@/services/conectividad.service";
 import { templatesService } from "@/services/templates.service";
 import AlertModal from "@/components/common/AlertModal";
@@ -13,6 +14,19 @@ export default function PdfViewer({ venta, customer, terminos, promesas }) {
     const [alertData, setAlertData] = useState(null);
     const [agencySettings, setAgencySettings] = useState(null);
     const [templates, setTemplates] = useState([]);
+
+    const [agencia, setAgencia] = useState(null);
+
+    useEffect(() => {
+        try {
+            const storedAgenciaData = localStorage.getItem("agenciaInfo");
+            if (storedAgenciaData) {
+                setAgencia(JSON.parse(storedAgenciaData));
+            }
+        } catch (err) {
+            console.error("Error al parsear la agencia:", err);
+        }
+    }, []);
 
     useEffect(() => {
         const loadSettings = async () => {
@@ -30,6 +44,11 @@ export default function PdfViewer({ venta, customer, terminos, promesas }) {
         loadSettings();
     }, []);
 
+    const idAgencia = Number(
+        agencia?.id_agencia ?? venta?.id_agencia ?? venta?.idAgencia?.id_agencia
+    );
+    const PdfComponent = idAgencia === 1 ? BookingPdfAtm : BookingPdf;
+
     const handleDownload = async () => {
         if (!venta) {
             console.error("No hay información de la venta");
@@ -38,7 +57,7 @@ export default function PdfViewer({ venta, customer, terminos, promesas }) {
 
         try {
             setDownloading(true);
-            const blob = await pdf(<BookingPdf venta={venta} terminos={terminos} promesas={promesas} />).toBlob();
+            const blob = await pdf(<PdfComponent venta={venta} terminos={terminos} promesas={promesas} />).toBlob();
             const url = URL.createObjectURL(blob);
 
             const a = document.createElement("a");
@@ -65,6 +84,51 @@ export default function PdfViewer({ venta, customer, terminos, promesas }) {
             setDownloading(false);
         }
     };
+    //     if (!venta) {
+    //         console.error("No hay información de la venta");
+    //         return;
+    //     }
+
+    //     try {
+    //         setDownloading(true);
+
+    //         const blob = await pdf(
+    //             <BookingPdf
+    //                 venta={venta}
+    //                 terminos={terminos}
+    //                 promesas={promesas}
+    //             />
+    //         ).toBlob();
+
+    //         const url = URL.createObjectURL(blob);
+
+    //         window.open(url, "_blank");
+
+    //         // Liberar memoria después de un tiempo
+    //         setTimeout(() => {
+    //             URL.revokeObjectURL(url);
+    //         }, 60000);
+
+    //     } catch (error) {
+    //         console.error("Error al generar el PDF:", error);
+
+    //         setAlertData({
+    //             icon: (
+    //                 <svg xmlns="http://www.w3.org/2000/svg" fill="none"
+    //                     viewBox="0 0 24 24" strokeWidth={1.5}
+    //                     width={46} color="#dc3545" stroke="currentColor">
+    //                     <path strokeLinecap="round" strokeLinejoin="round"
+    //                         d="M12 9v3.75m9-.75a9 9 0 1 1-18 0
+    //                         9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z" />
+    //                 </svg>
+    //             ),
+    //             title: "Error al generar comprobante",
+    //             description: "Ocurrió un inconveniente al generar el archivo PDF.",
+    //         });
+    //     } finally {
+    //         setDownloading(false);
+    //     }
+    // };
 
     const handleSendWhatsapp = async () => {
         if (!venta) {
@@ -92,7 +156,7 @@ export default function PdfViewer({ venta, customer, terminos, promesas }) {
         try {
             setSendingWhatsapp(true);
 
-            const blob = await pdf(<BookingPdf venta={venta} terminos={terminos} promesas={promesas}/>).toBlob();
+            const blob = await pdf(<PdfComponent venta={venta} terminos={terminos} promesas={promesas} />).toBlob();
             const fileName = `Reserva-${venta.folio || "comprobante"}.pdf`;
 
             let templateName = "prueba_envio_docs";
@@ -104,7 +168,7 @@ export default function PdfViewer({ venta, customer, terminos, promesas }) {
                 if (defaultTpl) {
                     templateName = defaultTpl.name;
                     language = defaultTpl.language || "es_MX";
-                    
+
                     if (defaultTpl.variables_mapping) {
                         let mapping = defaultTpl.variables_mapping;
                         if (typeof mapping === 'string') {
