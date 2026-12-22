@@ -3,6 +3,8 @@
 import React from "react";
 import Link from "next/link";
 import { formatPhone } from "./utils";
+import WhatsappIcon from "@/components/common/WhatsappIcon";
+import { buildWhatsappShareUrl, normalizePhoneForWhatsapp } from "@/utils/whatsappLink";
 
 export default function ClientInfoPanel({ clientInfo, emails, emailsLoading, onRefreshEmails, showEmails = true }) {
   if (!clientInfo) {
@@ -16,6 +18,9 @@ export default function ClientInfoPanel({ clientInfo, emails, emailsLoading, onR
   }
 
   const name = clientInfo.nombreCompleto || clientInfo.nombre || clientInfo.name || "Cliente";
+  const rawPhone = clientInfo.celular || clientInfo.telefono || "";
+  const waPhone = normalizePhoneForWhatsapp(rawPhone);
+  const waDirectUrl = waPhone ? buildWhatsappShareUrl({ phone: waPhone, message: `Hola ${name}` }) : null;
 
   return (
     <div className="d-flex flex-column gap-3">
@@ -45,10 +50,10 @@ export default function ClientInfoPanel({ clientInfo, emails, emailsLoading, onR
               <span className="text-truncate" style={{ color: "#404040" }}>{clientInfo.correo}</span>
             </div>
           )}
-          {clientInfo.celular && (
+          {rawPhone && (
             <div className="d-flex align-items-center gap-2">
               <i className="bi bi-telephone flex-shrink-0" style={{ color: "#0c5cc6" }}></i>
-              <span style={{ color: "#404040" }}>{formatPhone(clientInfo.celular)}</span>
+              <span style={{ color: "#404040" }}>{formatPhone(rawPhone)}</span>
             </div>
           )}
           {clientInfo.ciudad && (
@@ -59,16 +64,37 @@ export default function ClientInfoPanel({ clientInfo, emails, emailsLoading, onR
           )}
         </div>
 
-        {clientInfo.id && (
-          <Link
-            href={`/clientes/${clientInfo.id}`}
-            className="btn btn-bg-style w-100 d-flex align-items-center justify-content-center gap-1 mt-3 fw-medium"
-            style={{ fontSize: "12px", padding: "8px 12px", borderRadius: "8px" }}
-          >
-            <i className="bi bi-person-lines-fill" style={{ fontSize: "12px" }}></i>
-            Ver perfil
-          </Link>
-        )}
+        <div className="d-flex flex-column gap-2 mt-3">
+          {waDirectUrl && (
+            <a
+              href={waDirectUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn w-100 d-flex align-items-center justify-content-center gap-1 fw-medium text-white"
+              style={{
+                fontSize: "12px",
+                padding: "8px 12px",
+                borderRadius: "8px",
+                backgroundColor: "#25D366",
+                borderColor: "#25D366",
+              }}
+            >
+              <WhatsappIcon size={14} />
+              <span>Abrir WhatsApp</span>
+            </a>
+          )}
+
+          {clientInfo.id && (
+            <Link
+              href={`/clientes/${clientInfo.id}`}
+              className="btn btn-bg-style w-100 d-flex align-items-center justify-content-center gap-1 fw-medium"
+              style={{ fontSize: "12px", padding: "8px 12px", borderRadius: "8px" }}
+            >
+              <i className="bi bi-person-lines-fill" style={{ fontSize: "12px" }}></i>
+              Ver perfil
+            </Link>
+          )}
+        </div>
       </div>
 
       {/* Correos recientes */}

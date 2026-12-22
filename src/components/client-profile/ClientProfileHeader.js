@@ -5,6 +5,8 @@ import Image from "next/image";
 import Link from "next/link";
 import StatusBadge from "@/components/common/StatusBadge";
 import StatCard from "@/components/common/StatCard";
+import WhatsappIcon from "@/components/common/WhatsappIcon";
+import { buildWhatsappShareUrl, normalizePhoneForWhatsapp } from "@/utils/whatsappLink";
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
 
 export default function ClientProfileHeader({ client, onEditClick }) {
@@ -15,6 +17,15 @@ export default function ClientProfileHeader({ client, onEditClick }) {
   };
 
   if (!client) return null;
+
+  const rawPhone = client.celular || client.telefono || "";
+  const waPhone = normalizePhoneForWhatsapp(rawPhone);
+  const waDirectUrl = waPhone
+    ? buildWhatsappShareUrl({
+        phone: waPhone,
+        message: `Hola ${client.nombreCompleto || client.name || ""}`,
+      })
+    : null;
   
   return (
     <div className="mb-4">
@@ -73,6 +84,24 @@ export default function ClientProfileHeader({ client, onEditClick }) {
         </div>
 
         <div className="d-flex align-items-center gap-2">
+          {waDirectUrl && (
+            <a
+              href={waDirectUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn-sm text-white d-flex align-items-center gap-1 fw-medium"
+              style={{
+                backgroundColor: "#25D366",
+                borderColor: "#25D366",
+                borderRadius: "8px",
+                fontSize: "12.5px",
+                padding: "6px 12px",
+              }}
+            >
+              <WhatsappIcon size={14} />
+              <span>WhatsApp</span>
+            </a>
+          )}
 
           <button
             className="btn d-flex align-items-center gap-2 transition-smooth fw-medium p-0 ms-2"

@@ -9,7 +9,6 @@ import {
 } from "@heroicons/react/24/outline";
 import Link from "next/link";
 import { useEffect } from "react";
-import { clientsService } from "@/services/clients.service";
 import { notificationsService } from "@/services/notifications.service";
 import { useSocket } from "@/hooks/useSocket";
 import { formatRelativeTime } from "@/utils/date";
@@ -19,7 +18,6 @@ export default function RightBar({ onRegisterClientClick, isPinned, onTogglePin 
   const isExpanded = isPinned || isHovered;
 
   const [notifications, setNotifications] = useState([]);
-  const [chatContacts, setChatContacts] = useState([]);
   const socket = useSocket();
   const [, setTick] = useState(0);
 
@@ -58,40 +56,6 @@ export default function RightBar({ onRegisterClientClick, isPinned, onTogglePin 
       isMounted = false;
       if (socket) {
         socket.off('new_notification');
-      }
-    };
-  }, [socket]);
-
-  useEffect(() => {
-    let isMounted = true;
-
-    const fetchContacts = async () => {
-      try {
-        const data = await clientsService.getRecentChatContacts();
-        if (isMounted && Array.isArray(data)) {
-          const formatted = data.map((c, i) => ({
-            id: c.id_cliente,
-            name: c.nombre,
-            preview: c.last_message_preview,
-            avatar: `/avatars/avatar-${i % 2 === 0 ? 'male' : 'female'}-0${(i % 5) + 1}.png`
-          }));
-          setChatContacts(formatted);
-        }
-      } catch (error) {
-        console.error("Error fetching chat contacts:", error);
-      }
-    };
-
-    fetchContacts();
-
-    if (socket) {
-      socket.on('new_message', fetchContacts);
-    }
-
-    return () => {
-      isMounted = false;
-      if (socket) {
-        socket.off('new_message', fetchContacts);
       }
     };
   }, [socket]);
@@ -220,62 +184,6 @@ export default function RightBar({ onRegisterClientClick, isPinned, onTogglePin 
                 </div>
               )}
             </div>
-            );
-          })}
-        </div>
-      </div>
-
-      <div>
-        {isExpanded ? (
-          <h3 className="text-dark fw-normal px-2 py-2 mb-2 font-poppins" style={{ fontSize: "14px" }}>
-            Contactos
-          </h3>
-        ) : (
-          <hr className="my-2" style={{ opacity: 0.1 }} />
-        )}
-        <div className="d-flex flex-column gap-2">
-          {chatContacts.map((contact, idx) => {
-            const initials = contact.name 
-              ? (contact.name.split(" ").filter(p => p.trim()).length >= 2 
-                  ? (contact.name.split(" ").filter(p => p.trim())[0][0] + contact.name.split(" ").filter(p => p.trim())[1][0]) 
-                  : contact.name.substring(0, 2)).toUpperCase()
-              : "CL";
-
-            return (
-            <Link 
-              href={`/mensajeria?clientId=${contact.id}`} 
-              key={idx} 
-              className="text-decoration-none"
-            >
-              <div
-                className={`d-flex align-items-center rounded-3 hover-light transition-smooth ${!isExpanded ? "justify-content-center p-1" : "gap-3 p-2"
-                  }`}
-                title={!isExpanded ? contact.name : undefined}
-                style={{ cursor: "pointer" }}
-              >
-                <div
-                  className="rounded-circle d-flex align-items-center justify-content-center flex-shrink-0 fw-bold animate-fade-in"
-                  style={{
-                    width: "24px",
-                    height: "24px",
-                    minWidth: "24px",
-                    backgroundColor: "#e7f1fe",
-                    color: "#0c5cc6",
-                    fontSize: "10px",
-                  }}
-                >
-                  {initials}
-                </div>
-                {isExpanded && (
-                  <div className="flex-grow-1" style={{ minWidth: 0, overflow: "hidden" }}>
-                    <p className="mb-0 fw-normal text-dark text-truncate font-inter" style={{ fontSize: "13px" }}>{contact.name}</p>
-                    {contact.preview && (
-                      <p className="mb-0 text-muted text-truncate font-inter" style={{ fontSize: "11px" }}>{contact.preview}</p>
-                    )}
-                  </div>
-                )}
-              </div>
-            </Link>
             );
           })}
         </div>

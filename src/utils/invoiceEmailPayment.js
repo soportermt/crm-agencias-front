@@ -1,20 +1,14 @@
 import { cajaService } from "@/services/caja.service";
+import { generatePagoPdfBlob } from "@/utils/downloadPagoPDF";
 
-export async function enviarComprobantePagoPorCorreo({ pagos, venta, agencia, destinatario }) {
-  const [{ pdf }, { default: PagoPDF }] = await Promise.all([
-    import("@react-pdf/renderer"),
-    import("@/components/pdf/PagoPDF"),
-  ]);
-
+export async function enviarComprobantePagoPorCorreo({ pagos, venta, agencia, destinatario, promesas }) {
   const idVenta = venta?.id_venta;
 
   if (!idVenta) {
     throw new Error("No se pudo determinar la venta asociada al pago");
   }
 
-  const blob = await pdf(
-    <PagoPDF pagos={pagos} venta={venta} agencia={agencia} />
-  ).toBlob();
+  const blob = await generatePagoPdfBlob({ pagos, venta, agencia, promesas });
 
   const nombreArchivo = String(venta?.folio || idVenta).replace(/[^\w-]+/g, "_");
 

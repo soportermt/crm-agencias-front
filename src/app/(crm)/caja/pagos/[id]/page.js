@@ -9,13 +9,21 @@ import { format } from "date-fns";
 import "react-datepicker/dist/react-datepicker.css";
 import DataTable from "@/components/common/DataTable";
 import { cleanDecimalInput } from "@/utils/inputFormatters";
-import { downloadPagoPDF } from "@/utils/downloadPagoPDF";
+import { downloadPagoPDF, generatePagoPdfBlob } from "@/utils/downloadPagoPDF";
 import Link from "next/link";
 import { createPortal } from "react-dom";
 import { enviarComprobantePagoPorCorreo } from "@/utils/invoiceEmailPayment";
 import { ArrowDownTrayIcon, ChevronRightIcon, XCircleIcon } from "@heroicons/react/24/outline";
 import StatusBadge from "@/components/common/StatusBadge";
 import { bookingService } from "@/services/booking.service";
+import { pdfService } from "@/services/pdf.service";
+import WhatsappIcon from "@/components/common/WhatsappIcon";
+import {
+    buildWhatsappDocumentMessage,
+    buildWhatsappShareUrl,
+    normalizePhoneForWhatsapp,
+    openWhatsappUrl,
+} from "@/utils/whatsappLink";
 
 registerLocale("es", es);
 
@@ -74,6 +82,10 @@ export default function Pago() {
     const [currentPage, setCurrentPage] = useState(1);
     const dataSegura = detalles || [];
     const [downloadingRecibo, setDownloadingRecibo] = useState(false);
+    const [sendingWhatsappRecibo, setSendingWhatsappRecibo] = useState(false);
+    const [whatsappTelefono, setWhatsappTelefono] = useState("");
+    const [whatsappResult, setWhatsappResult] = useState(null);
+    const [whatsappReciboFeedback, setWhatsappReciboFeedback] = useState(null);
 
     const hayPagosActivos = (detalles || []).some((p) => String(p.estatus) === "1");
 
@@ -85,6 +97,89 @@ export default function Pago() {
             console.error("Error al generar el PDF:", err);
         } finally {
             setDownloadingRecibo(false);
+        }
+    };
+
+    const enviarReciboPorWhatsapp = async ({ phoneOverride, fromModal = false } = {}) => {
+        const rawPhone =
+            phoneOverride ??
+            venta?.idCliente?.telefono ??
+            venta?.idCliente?.celular ??
+            "";
+        const normalizedPhone = normalizePhoneForWhatsapp(rawPhone);
+
+        if (!normalizedPhone) {
+            const errorFeedback = {
+                success: false,
+                error: "El cliente no tiene un número telefónico válido registrado.",
+            };
+            if (fromModal) {
+                setWhatsappResult(errorFeedback);
+            } else {
+                setWhatsappReciboFeedback(errorFeedback);
+            }
+            return;
+        }
+
+        setSendingWhatsappRecibo(true);
+        if (fromModal) {
+            setWhatsappResult(null);
+        } else {
+            setWhatsappReciboFeedback(null);
+        }
+
+        try {
+            const blob = await generatePagoPdfBlob({
+                pagos: detalles,
+                venta,
+                agencia,
+                promesas,
+            });
+            const nombreArchivo = String(venta?.folio || venta?.id_venta || "venta").replace(/[^\w-]+/g, "_");
+            const fileName = `recibo-pagos-${nombreArchivo}.pdf`;
+
+            const uploadRes = await pdfService.uploadSharedPdf(blob, {
+                tipo: "recibo",
+                fileName,
+                clientId: venta?.id_cliente || venta?.idCliente?.id_cliente,
+                folio: venta?.folio || venta?.id_venta,
+            });
+
+            const message = buildWhatsappDocumentMessage({
+                tipo: "recibo",
+                clientName: venta?.idCliente?.nombre || venta?.pasajero_titular || "",
+                folio: venta?.folio || venta?.id_venta || "",
+                pdfUrl: uploadRes.url,
+                expiresInDays: uploadRes.expiresInDays || 15,
+            });
+
+            const waUrl = buildWhatsappShareUrl({ phone: normalizedPhone, message });
+            openWhatsappUrl(waUrl);
+
+            const successFeedback = {
+                success: true,
+                waUrl,
+                pdfUrl: uploadRes.url,
+                phone: normalizedPhone,
+            };
+            if (fromModal) {
+                setWhatsappResult(successFeedback);
+            } else {
+                setWhatsappReciboFeedback(successFeedback);
+            }
+        } catch (err) {
+            console.error("Error al preparar recibo por WhatsApp:", err);
+            const errorFeedback = {
+                success: false,
+                error: err?.response?.data?.error || err?.message || "No se pudo generar el enlace de WhatsApp.",
+            };
+            if (fromModal) {
+                setWhatsappResult(errorFeedback);
+            } else {
+                setWhatsappReciboFeedback(errorFeedback);
+            }
+        } finally {
+            setSendingWhatsappRecibo(false);
         }
     };
 
@@ -247,7 +342,11 @@ export default function Pago() {
                 (p) => String(p.id_pago) === String(nuevoId)
             );
 
-            if (nuevoPago) setPagoCreado(nuevoPago);
+            if (nuevoPago) {
+                setPagoCreado(nuevoPago);
+                setWhatsappTelefono(venta?.idCliente?.telefono || venta?.idCliente?.celular || "");
+                setWhatsappResult(null);
+            }
         } catch (err) {
             console.error("Error al guardar los pagos:", err);
             setSaveError("No se pudieron guardar los pagos");
@@ -268,7 +367,7 @@ export default function Pago() {
         fontSize: 14,
         color: "#6E6B7B",
     };
-    
+
     const labelStyle = {
         display: "inline-block",
         minWidth: 90,
@@ -290,7 +389,7 @@ export default function Pago() {
     const handleDownloadPDF = async (row) => {
         setDownloadingId(row.id_pago);
         try {
-            await downloadPagoPDF({ pagos: detalles, venta, agencia, promesas});
+            await downloadPagoPDF({ pagos: detalles, venta, agencia, promesas });
         } catch (err) {
             console.error("Error al generar el PDF:", err);
         } finally {
@@ -414,7 +513,7 @@ export default function Pago() {
         ? (serviciosPendientes[0].id_ventaservicio ?? venta.ventasServicioses.indexOf(serviciosPendientes[0]))
         : null;
 
-        
+
     return (
         <>
             <div className="row g-0">
@@ -853,17 +952,54 @@ export default function Pago() {
 
                 <div className="col-12 p-3">
                     <div className="bg-white shadow-premium p-3" style={{ borderRadius: "8px" }}>
-                        <div className="d-flex justify-content-between aling-items-end mb-3">
+                        <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
                             <p className="mb-0" style={{ fontWeight: 600, fontSize: 18 }}>Desglose de pagos</p>
-                            <button
-                                type="button"
-                                className="btn btn-primary"
-                                onClick={handleDownloadRecibo}
-                                disabled={downloadingRecibo}
-                            >
-                                {downloadingRecibo ? "Generando..." : "Descargar recibo"}
-                            </button>
+                            <div className="d-flex align-items-center gap-2 flex-wrap">
+                                <button
+                                    type="button"
+                                    className="btn btn-primary"
+                                    onClick={handleDownloadRecibo}
+                                    disabled={downloadingRecibo || sendingWhatsappRecibo}
+                                >
+                                    {downloadingRecibo ? "Generando..." : "Descargar recibo"}
+                                </button>
+                                <button
+                                    type="button"
+                                    className="btn d-flex align-items-center gap-2 text-white"
+                                    style={{ backgroundColor: "#25D366", borderColor: "#25D366" }}
+                                    onClick={() => enviarReciboPorWhatsapp({ fromModal: false })}
+                                    disabled={downloadingRecibo || sendingWhatsappRecibo || !detalles?.length}
+                                >
+                                    <WhatsappIcon size={16} />
+                                    <span>{sendingWhatsappRecibo ? "Preparando..." : "Enviar por WhatsApp"}</span>
+                                </button>
+                            </div>
                         </div>
+                        {whatsappReciboFeedback && (
+                            <div
+                                className={`alert py-2 px-3 mb-3 d-flex align-items-center justify-content-between flex-wrap gap-2 ${
+                                    whatsappReciboFeedback.success ? "alert-success" : "alert-danger"
+                                }`}
+                                style={{ fontSize: 13, borderRadius: 8 }}
+                            >
+                                <span>
+                                    {whatsappReciboFeedback.success
+                                        ? `Enlace de recibo listo para ${whatsappReciboFeedback.phone} (vigente 15 días).`
+                                        : whatsappReciboFeedback.error}
+                                </span>
+                                {whatsappReciboFeedback.success && whatsappReciboFeedback.waUrl && (
+                                    <a
+                                        href={whatsappReciboFeedback.waUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="btn btn-sm text-white"
+                                        style={{ backgroundColor: "#25D366", borderColor: "#25D366" }}
+                                    >
+                                        Abrir WhatsApp
+                                    </a>
+                                )}
+                            </div>
+                        )}
 
                         {isLoading ? (
                             <div className="text-center py-4" style={{ color: "#6E6B7B", fontSize: 13 }}>
@@ -977,6 +1113,62 @@ export default function Pago() {
                                                 )}
                                             </div>
 
+                                            <div className="text-start mt-3">
+                                                <label style={{ fontSize: 13, fontWeight: 500, color: "#5E5873" }}>
+                                                    Enviar por WhatsApp (link):
+                                                </label>
+                                                <div className="d-flex gap-2 mt-1">
+                                                    <input
+                                                        type="tel"
+                                                        className="form-control form-control-sm"
+                                                        placeholder="Ej. 521234567890"
+                                                        value={whatsappTelefono}
+                                                        onChange={(e) => {
+                                                            setWhatsappTelefono(e.target.value);
+                                                            setWhatsappResult(null);
+                                                        }}
+                                                        disabled={sendingWhatsappRecibo}
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        className="btn btn-sm text-white text-nowrap d-flex align-items-center gap-1"
+                                                        style={{ backgroundColor: "#25D366", borderColor: "#25D366" }}
+                                                        onClick={() => enviarReciboPorWhatsapp({ phoneOverride: whatsappTelefono, fromModal: true })}
+                                                        disabled={sendingWhatsappRecibo}
+                                                    >
+                                                        <WhatsappIcon size={14} />
+                                                        <span>{sendingWhatsappRecibo ? "Preparando..." : "WhatsApp"}</span>
+                                                    </button>
+                                                </div>
+
+                                                {whatsappResult && (
+                                                    <div
+                                                        className="mt-1 d-flex align-items-center justify-content-between flex-wrap gap-1"
+                                                        style={{
+                                                            fontSize: 12,
+                                                            color: whatsappResult.success ? "#28C76F" : "#EA5455",
+                                                        }}
+                                                    >
+                                                        <span>
+                                                            {whatsappResult.success
+                                                                ? "Enlace de WhatsApp abierto (PDF vigente 15 días)."
+                                                                : whatsappResult.error}
+                                                        </span>
+                                                        {whatsappResult.success && whatsappResult.waUrl && (
+                                                            <a
+                                                                href={whatsappResult.waUrl}
+                                                                target="_blank"
+                                                                rel="noopener noreferrer"
+                                                                className="fw-semibold text-decoration-underline"
+                                                                style={{ color: "#16a34a" }}
+                                                            >
+                                                                Abrir enlace
+                                                            </a>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+
                                             <button
                                                 type="button"
                                                 className="btn btn-outline-secondary w-100 mt-3"
@@ -984,6 +1176,8 @@ export default function Pago() {
                                                     setPagoCreado(null);
                                                     setDestinatario("");
                                                     setSendResult(null);
+                                                    setWhatsappTelefono("");
+                                                    setWhatsappResult(null);
                                                 }}
                                             >
                                                 Cerrar

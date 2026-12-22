@@ -2,7 +2,6 @@ import React from "react";
 
 export default function ClientProfileTabs({ activeTab, setActiveTab }) {
   const tabs = [
-    "Conversaciones",
     "Historial de correos",
     "Cotizaciones",
     "Historial de compras",
