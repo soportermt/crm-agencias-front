@@ -4,8 +4,14 @@ import React, { useState, useEffect } from "react";
 import SearchBar from "@/components/common/SearchBar";
 import QuoteCard from "@/components/common/QuoteCard";
 import EmailComposerModal from "@/components/mensajeria/EmailComposerModal";
+import WhatsappIcon from "@/components/common/WhatsappIcon";
 import { clientsService } from "@/services/clients.service";
 import { quotesService } from "@/services/quotes.service";
+import {
+  buildWhatsappDocumentMessage,
+  buildWhatsappShareUrl,
+  normalizePhoneForWhatsapp,
+} from "@/utils/whatsappLink";
 
 export default function ClientProfileQuotes({ clientId, client }) {
   const [searchTerm, setSearchTerm] = useState("");
@@ -13,6 +19,10 @@ export default function ClientProfileQuotes({ clientId, client }) {
   const [loading, setLoading] = useState(true);
   const [showComposer, setShowComposer] = useState(false);
   const [sending, setSending] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+
+  const clientPhone = client?.celular || client?.telefono || client?.phone || "";
+  const clientName = client?.nombreCompleto || client?.nombre || client?.name || "Cliente";
 
   const loadQuotes = async () => {
     try {
@@ -34,9 +44,10 @@ export default function ClientProfileQuotes({ clientId, client }) {
 
   const handleSendQuote = async ({
     subject,
+    cc,
+    bcc,
     body,
     html,
-    isQuote,
     pdfFile,
     fechaInicial,
     fechaFinal,
@@ -44,29 +55,58 @@ export default function ClientProfileQuotes({ clientId, client }) {
   }) => {
     try {
       setSending(true);
+      setFeedback(null);
       const targetEmail = client?.correo || client?.email;
       if (!targetEmail) {
         alert("El cliente no cuenta con correo electrónico registrado.");
         return;
       }
-      const formData = new FormData();
-      if (pdfFile) formData.append("file", pdfFile);
-      formData.append("clientId", clientId);
-      formData.append("to", targetEmail);
-      formData.append("subject", subject);
-      formData.append("body", body);
-      formData.append("html", html || body);
-      if (fechaInicial) formData.append("fecha_inicial", fechaInicial);
-      if (fechaFinal) formData.append("fecha_final", fechaFinal);
-      if (cargoServicios) formData.append("cargo_servicios", cargoServicios);
-      formData.append("observaciones", subject);
 
-      await quotesService.sendQuote(formData);
+      const result = await quotesService.sendQuoteWithPhpStorage({
+        clientId,
+        to: targetEmail,
+        cc,
+        bcc,
+        subject,
+        body,
+        html,
+        pdfFile,
+        fechaInicial,
+        fechaFinal,
+        cargoServicios,
+      });
+
       setShowComposer(false);
       await loadQuotes();
+
+      const normalizedPhone = normalizePhoneForWhatsapp(clientPhone);
+      const waUrl =
+        result?.pdfUrl && normalizedPhone
+          ? buildWhatsappShareUrl({
+              phone: normalizedPhone,
+              message: buildWhatsappDocumentMessage({
+                tipo: "cotizacion",
+                clientName,
+                title: subject,
+                amount: cargoServicios,
+                pdfUrl: result.pdfUrl,
+                expiresInDays: result.expiresInDays || 15,
+              }),
+            })
+          : null;
+
+      setFeedback({
+        type: "success",
+        message: "Cotización enviada por correo y almacenada en el servidor (vigente 15 días).",
+        waUrl,
+      });
     } catch (err) {
       console.error("Error al enviar cotización:", err);
-      alert("No se pudo enviar la cotización. Revisa el archivo adjunto y las credenciales de correo.");
+      alert(
+        err?.response?.data?.message ||
+          err?.message ||
+          "No se pudo enviar la cotización. Revisa el archivo adjunto y las credenciales de correo."
+      );
     } finally {
       setSending(false);
     }
@@ -123,6 +163,36 @@ export default function ClientProfileQuotes({ clientId, client }) {
         </div>
       </div>
 
+      {feedback && (
+        <div
+          className={`alert alert-${feedback.type === "warning" ? "warning" : "success"} d-flex align-items-center justify-content-between flex-wrap gap-2 mb-0 py-2 px-3`}
+          style={{ fontSize: "13px", borderRadius: "10px" }}
+        >
+          <span>{feedback.message}</span>
+          <div className="d-flex align-items-center gap-2">
+            {feedback.waUrl && (
+              <a
+                href={feedback.waUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-sm text-white d-flex align-items-center gap-1"
+                style={{ backgroundColor: "#25D366", borderColor: "#25D366", borderRadius: "8px" }}
+              >
+                <WhatsappIcon size={14} />
+                <span>Enviar por WhatsApp</span>
+              </a>
+            )}
+            <button
+              type="button"
+              className="btn-close"
+              aria-label="Cerrar"
+              onClick={() => setFeedback(null)}
+              style={{ fontSize: "11px" }}
+            ></button>
+          </div>
+        </div>
+      )}
+
       <div className="d-flex flex-column gap-3 w-100">
         {filteredQuotes.map((quote) => (
           <QuoteCard
@@ -135,6 +205,15 @@ export default function ClientProfileQuotes({ clientId, client }) {
             pdfUrl={quote.pdfUrl}
             amount={quote.amount}
             userName={quote.userName}
+            isExpired={quote.isExpired}
+            clientPhone={clientPhone}
+            clientName={clientName}
+            onWhatsappMissingPhone={() =>
+              setFeedback({
+                type: "warning",
+                message: "El cliente no tiene un número telefónico registrado para enviar por WhatsApp.",
+              })
+            }
           />
         ))}
 
@@ -154,7 +233,7 @@ export default function ClientProfileQuotes({ clientId, client }) {
         clientInfo={client}
         onSend={handleSendQuote}
         sending={sending}
-        initialSubject={`Cotización para ${client?.nombre || "Cliente"}`}
+        initialSubject={`Cotización para ${clientName}`}
         defaultIsQuote={true}
       />
     </div>

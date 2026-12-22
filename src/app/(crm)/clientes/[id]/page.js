@@ -4,7 +4,6 @@ import React, { use, useState, useEffect } from "react";
 import ClientProfileHeader from "@/components/client-profile/ClientProfileHeader";
 import ClientProfileInfo from "@/components/client-profile/ClientProfileInfo";
 import ClientProfileTabs from "@/components/client-profile/ClientProfileTabs";
-import ClientProfileChat from "@/components/client-profile/ClientProfileChat";
 import ClientProfileNotes from "@/components/client-profile/ClientProfileNotes";
 import ClientProfileEmails from "@/components/client-profile/ClientProfileEmails";
 import ClientProfileQuotes from "@/components/client-profile/ClientProfileQuotes";
@@ -16,7 +15,7 @@ import ClientModal from "@/components/clients/ClientModal";
 export default function ClienteDetailPage({ params }) {
   const resolvedParams = use(params);
   const id = resolvedParams.id;
-  const [activeTab, setActiveTab] = useState("Conversaciones");
+  const [activeTab, setActiveTab] = useState("Historial de correos");
   const [showClientModal, setShowClientModal] = useState(false);
   
   const [client, setClient] = useState(null);
@@ -78,7 +77,6 @@ export default function ClienteDetailPage({ params }) {
             
             <ClientProfileTabs activeTab={activeTab} setActiveTab={setActiveTab} />
             
-            {activeTab === "Conversaciones" && <ClientProfileChat clientId={id} />}
             {activeTab === "Historial de correos" && <ClientProfileEmails clientId={id} clientEmail={client.correo} />}
             {activeTab === "Cotizaciones" && <ClientProfileQuotes clientId={id} client={client} />}
             {activeTab === "Historial de compras" && <ClientProfilePurchases clientId={id} />}

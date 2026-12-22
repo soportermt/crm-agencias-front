@@ -1,12 +1,16 @@
-export async function downloadPagoPDF({ pagos, venta, agencia, promesas }) {
+export async function generatePagoPdfBlob({ pagos, venta, agencia, promesas }) {
     const [{ pdf }, { default: PagoPDF }] = await Promise.all([
         import("@react-pdf/renderer"),
         import("@/components/pdf/PagoPDF"),
     ]);
 
-    const blob = await pdf(
+    return pdf(
         <PagoPDF pagos={pagos} venta={venta} agencia={agencia} promesas={promesas} />
     ).toBlob();
+}
+
+export async function downloadPagoPDF({ pagos, venta, agencia, promesas }) {
+    const blob = await generatePagoPdfBlob({ pagos, venta, agencia, promesas });
 
     const nombreArchivo = String(venta?.folio || venta?.id_venta || "venta")
         .replace(/[^\w-]+/g, "_");
